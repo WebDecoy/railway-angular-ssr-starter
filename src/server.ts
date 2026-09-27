@@ -12,11 +12,12 @@ const browserDistFolder = join(import.meta.dirname, '../browser');
 
 const app = express();
 // Angular refuses to render for a Host it does not recognise (SSRF protection).
-// Railway's generated domains are allowed here; add a custom domain with the
+// Railway's and Render's generated domains are allowed here; add a custom domain with the
 // NG_ALLOWED_HOSTS variable, comma-separated (e.g. "example.com,*.example.com").
 const angularApp = new AngularNodeAppEngine({
   allowedHosts: [
     '*.up.railway.app',
+    '*.onrender.com',
     'localhost',
     ...(process.env['NG_ALLOWED_HOSTS'] ?? '')
       .split(',')
@@ -25,12 +26,15 @@ const angularApp = new AngularNodeAppEngine({
   ],
 });
 
+// Where the real visitor IP is depends on the platform in front of the app.
 // Railway rewrites X-Forwarded-For to exactly "<client>, <edge>" (anything the
-// client sent is dropped), and the socket peer is a third, internal hop.
-// Trusting two hops makes req.ip the real visitor rather than Railway's edge.
-app.set('trust proxy', 2);
+// client sent is dropped). Render appends to whatever the client sent:
+// "<anything>, <client>, <cloudflare>, <render>". Count the hops you actually
+// have, or req.ip is the platform's proxy (or a value the client chose).
+const onRender = Boolean(process.env['RENDER']);
+app.set('trust proxy', onRender ? 3 : 2);
 
-// Railway's healthcheck. Registered before the middleware so it is never analyzed.
+// The platform healthcheck. Registered before the middleware so it is never analyzed.
 app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
@@ -72,6 +76,9 @@ app.use(
 app.use(
   webdecoy({
     apiKey,
+    // Render sits behind Cloudflare, which sets CF-Connecting-IP and refuses a
+    // request that tries to supply its own.
+    trustProxy: onRender ? 'cloudflare' : 'railway',
     skipPaths: ['/health'],
   }),
 );
